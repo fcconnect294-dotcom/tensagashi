@@ -98,6 +98,11 @@ th{color:var(--sub);font-weight:600}
 td.r,th.r{text-align:right;font-variant-numeric:tabular-nums}
 .note{padding:10px 12px;border-radius:10px;background:var(--soft);font-size:14px;margin:10px 0}
 .note.warn{background:var(--warn-bg);color:var(--warn);font-weight:600}
+.note.good{background:#dff3e6;color:#07502c;font-weight:600}
+.ips input{min-height:44px;padding:4px 8px;border:1px solid #9aa6b0;border-radius:8px;font-size:16px;font-variant-numeric:tabular-nums}
+.ips td{padding:3px 4px 3px 0;border:0}.ips th{padding-left:2px}
+input.bad{border-color:#a3121f;background:#fdecee}
+.long{max-height:300px;overflow:auto}
 .row{display:flex;align-items:center;gap:10px;width:100%;min-height:56px;padding:6px 4px;border:0;border-bottom:1px solid var(--line);background:none;text-align:left}
 .row .g{flex:1;min-width:0;overflow-wrap:anywhere}
 .row small{display:block;color:var(--sub);font-size:13px}
@@ -159,12 +164,14 @@ td.r,th.r{text-align:right;font-variant-numeric:tabular-nums}
   <div class="dh"><h2 id="t1">座標を取り込む</h2><button class="x" data-close aria-label="閉じる">×</button></div>
   <div class="db">
     <input type="file" id="file"><label for="file" class="btn pick" id="pick">ファイルを選ぶ</label>
-    <p class="hint">CSV・TXT・SIMA（.sim）に対応。文字コードは自動判別します。</p>
+    <p class="hint">CSV・TXT・SIMA（.sim）・線形計算書のPDF（IP法）に対応しています。</p>
     <label class="f">または貼り付け（Excelのセルをコピーして貼れます）
       <textarea id="paste" spellcheck="false" placeholder="点名, X, Y, Z"></textarea></label>
+    <button class="btn" id="bHand" style="width:100%;margin-bottom:14px">線形（IP）を手入力する</button>
+    <div id="align"></div>
     <label class="f">カテゴリー<select id="iCat"></select></label>
     <label class="f" id="newCatBox" hidden>新しいカテゴリー名<input id="newCat" maxlength="20"></label>
-    <label class="f">座標の種類<select id="iKind"><option value="xy">平面直角座標（X＝北、Y＝東）</option><option value="ll">緯度・経度</option></select></label>
+    <label class="f" id="kindBox">座標の種類<select id="iKind"><option value="xy">平面直角座標（X＝北、Y＝東）</option><option value="ll">緯度・経度</option></select></label>
     <label class="f">座標系（系番号）<select id="iZone"></select></label>
     <label class="c"><input type="checkbox" id="iLine">並び順に線で結ぶ（中心線向け）</label>
     <div id="cols" hidden><h3>列の割り当て</h3><div class="grid4">
@@ -350,6 +357,7 @@ function draw(){
   if(!map)return;ptLayer.clearLayers();lineLayer.clearLayers();
   for(const b of S.batches)if(b.line){
     const seg=S.pts.filter(p=>p.b===b.id&&cat(p.c).on&&(!b.lineCat||p.c===b.lineCat)).map(p=>[p.lat,p.lon]);
+    if(b.path&&seg.length)seg.splice(0,seg.length,...b.path);
     if(seg.length>1){L.polyline(seg,{renderer:canvas,color:'#fff',weight:5,opacity:.8,interactive:false}).addTo(lineLayer);L.polyline(seg,{renderer:canvas,color:'#7a2fd0',weight:2.5,interactive:false}).addTo(lineLayer)}
   }
   for(const p of visible()){
@@ -435,6 +443,7 @@ async function offInfo(){
   const app=!!await caches.match(new URL('./',location.href).href),left=S.batches.filter(b=>!b.map).length,cut=S.batches.some(b=>b.map===2);
   e.textContent=(app?'アプリ：保存済み。圏外でも開けます。':'アプリ：まだ保存できていません。電波のある所で開き直してください。')+
     (S.batches.length?(left?`　地図：${left}件が未保存です。電波が入ると自動で保存します。`:'　地図：点の周辺を保存済みです（標準地図）。'):'')+
+    (await caches.match(PDFB+'legacy/build/pdf.worker.min.mjs')?'　PDF読み取り：保存済み。':'')+
     (cut?'　範囲が広いため、詳しい地図は一部だけ保存しています。':'')+'　地図がない所でも、点・距離・矢印は使えます。';
 }
 addEventListener('online',()=>{net();saveMaps()});addEventListener('offline',net);
@@ -541,11 +550,14 @@ function openImport(){
   $('iCat').replaceChildren(...S.cats.map(c=>new Option(c.n,c.n)),new Option('点名から自動で分ける',AUTO),new Option('＋ 新しいカテゴリー',NEW));
   $('iCat').value=cur&&cur!==NEW?cur:'基準点';$('newCat').value='';
   $('iZone').replaceChildren(new Option('選んでください',0),...ZONES.slice(1).map((z,i)=>new Option(`${i+1}系　${z[2]}`,i+1)));$('iZone').value=S.zone;
-  $('file').value='';$('paste').value='';$('pick').textContent='ファイルを選ぶ';parsed=null;catChange();preview();$('dImp').showModal();if(window.isSecureContext)startGps();
+  $('file').value='';$('paste').value='';$('pick').textContent='ファイルを選ぶ';parsed=null;endAlign();catChange();preview();$('dImp').showModal();if(window.isSecureContext)startGps();
 }
 function catChange(){$('newCatBox').hidden=$('iCat').value!==NEW;$('iLine').checked=$('iCat').value==='中心線（測点）'}
 function setText(t,name){
-  srcName=name;parsed=t.trim()?parseText(t):null;
+  endAlign();setParsed(t.trim()?parseText(t):null,name);
+}
+function setParsed(p,name){
+  srcName=name;parsed=p;
   if(parsed){
     $('iKind').value=parsed.kind;
     const label=i=>`${i+1}列目：${(parsed.head&&parsed.head[i])||(parsed.rows[0]&&parsed.rows[0][i])||'（空）'}`.slice(0,26);
@@ -556,7 +568,7 @@ function setText(t,name){
 }
 function preview(){
   const box=$('prev'),ll=$('iKind').value==='ll',z=+$('iZone').value;ready=[];
-  $('cols').hidden=!parsed||parsed.sima;$('lx').textContent=ll?'緯度':'X（北）';$('ly').textContent=ll?'経度':'Y（東）';
+  $('kindBox').hidden=!!al;$('cols').hidden=!parsed||parsed.sima;$('lx').textContent=ll?'緯度':'X（北）';$('ly').textContent=ll?'経度':'Y（東）';
   box.replaceChildren();$('bDo').disabled=true;$('bDo').textContent='取り込む';
   if(!parsed)return;
   const ci=+$('cName').value,xi=+$('cX').value,yi=+$('cY').value,zi=+$('cZ').value;let bad=0,raw=[];
@@ -566,8 +578,8 @@ function preview(){
   const cv=$('iCat').value,nc=$('newCat').value.trim();
   const cf=p=>cv===AUTO?guessCat(p.name):cv===NEW?nc:cv;
   box.append(h('h3',{},`読み取り結果　${raw.length}点`));
-  box.append(h('div',{class:'scroll'},h('table',{},h('tr',{},h('th',{},'点名'),h('th',{class:'r'},ll?'緯度':'X（北）'),h('th',{class:'r'},ll?'経度':'Y（東）'),h('th',{},'カテゴリー')),
-    ...raw.slice(0,5).map(p=>h('tr',{},h('td',{},p.name),h('td',{class:'r'},p.a.toFixed(ll?6:3)),h('td',{class:'r'},p.b.toFixed(ll?6:3)),h('td',{},cf(p)||'―'))))));
+  box.append(h('div',{class:'scroll'+(al?' long':'')},h('table',{},h('tr',{},h('th',{},'点名'),h('th',{class:'r'},ll?'緯度':'X（北）'),h('th',{class:'r'},ll?'経度':'Y（東）'),h('th',{},'カテゴリー')),
+    ...raw.slice(0,al?500:5).map(p=>h('tr',{},h('td',{},p.name),h('td',{class:'r'},p.a.toFixed(ll?6:3)),h('td',{class:'r'},p.b.toFixed(ll?6:3)),h('td',{},cf(p)||'―'))))));
   if(bad)box.append(h('div',{class:'note'},`座標のない行を${bad}行とばします。`));
   if(cv===AUTO){const m={};raw.forEach(p=>m[cf(p)]=(m[cf(p)]||0)+1);box.append(h('div',{class:'note'},Object.entries(m).map(([k,v])=>`${k} ${v}点`).join('、')))}
   if(!z){box.append(h('div',{class:'note warn'},'座標系（系番号）を選んでください。'));return}
@@ -579,6 +591,7 @@ function preview(){
   if(pos){const d=Geo.vec(pos.lat,pos.lon,conv[0].lat,conv[0].lon);
     box.append(h('div',{class:'note'+(d.d>5e4?' warn':'')},`「${conv[0].name}」は現在地から${d8(d.b)}へ約 ${fmtD(d.d)} です。`+(d.d>5e4?'現場にいる場合は、系番号とXYの列を確認してください。':'')))}
   if(cv===NEW&&!nc){box.append(h('div',{class:'note warn'},'新しいカテゴリー名を入力してください。'));return}
+  if(al&&al.block&&!al.ok)return;
   ready=conv.map(p=>({name:p.name,x:p.x,y:p.y,z:p.z,zn:z,lat:p.lat,lon:p.lon,c:cf(p),st:0,memo:''}));
   $('bDo').disabled=false;$('bDo').textContent=`${ready.length}点を取り込む`;
 }
@@ -589,7 +602,8 @@ function doImport(){
   const prev=JSON.stringify(S),id=S.seq++;
   for(const n of new Set(add.map(p=>p.c))){const c=S.cats.find(c=>c.n===n);if(c)c.on=true;else S.cats.push({n,c:EXTRA[(S.cats.length-BASECATS.length)%EXTRA.length],on:true})}
   add.forEach(p=>{p.b=id});
-  S.batches.push({id,name:srcName,line:$('iLine').checked,lineCat:$('iCat').value===AUTO?'中心線（測点）':'',t:Date.now()});
+  const z=+$('iZone').value,path=al&&al.path?al.path.map(([x,y])=>Geo.toLL(x,y,z).map(v=>+v.toFixed(8))):undefined;
+  S.batches.push({id,name:srcName,path,line:$('iLine').checked,lineCat:$('iCat').value===AUTO?'中心線（測点）':'',t:Date.now()});
   S.pts=S.pts.concat(add);S.zone=+$('iZone').value;
   if(!save()){S=JSON.parse(prev);return}
   $('dImp').close();deselect();follow=false;locBtn();draw();fit(add.map(p=>[p.lat,p.lon]));
@@ -597,12 +611,207 @@ function doImport(){
 }
 $('bImp').onclick=openImport;$('bDo').onclick=doImport;
 $('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;
-  if(/\.(xlsx?|xlsm|pdf|dwg|dxf|zip)$/i.test(f.name))return toast('この形式は読めません。Excelは、セルをコピーして貼り付けるかCSVで保存してください。',7000);
-  $('paste').value='';$('pick').textContent=f.name;setText(decode(await f.arrayBuffer()),f.name)};
+  if(/\.(xlsx?|xlsm|dwg|dxf|zip)$/i.test(f.name))return toast('この形式は読めません。Excelは、セルをコピーして貼り付けるかCSVで保存してください。',7000);
+  $('paste').value='';$('pick').textContent=f.name;
+  if(/\.pdf$/i.test(f.name)||f.type==='application/pdf')return openPdf(f);
+  setText(decode(await f.arrayBuffer()),f.name)};
 $('paste').oninput=e=>{$('pick').textContent='ファイルを選ぶ';$('file').value='';setText(e.target.value,'貼り付け '+new Date().toLocaleString('ja-JP',{month:'numeric',day:'numeric',hour:'numeric',minute:'2-digit'}))};
 $('iCat').onchange=()=>{catChange();if($('iCat').value===AUTO)$('iLine').checked=true;preview()};
 $('newCat').oninput=preview;
 for(const i of['iKind','iZone','cName','cX','cY','cZ'])$(i).onchange=preview;
+
+/* ===== 線形計算書（IP法）：PDF読み取り → 線形計算 → 計算書の座標と照合 ===== */
+const PDFB='https://unpkg.com/pdfjs-dist@4.10.38/';
+let pdfLib=null,al=null;
+async function loadPdf(){
+  if(pdfLib)return pdfLib;
+  const g=async(u,i)=>{const r=await fetch(PDFB+u,{integrity:i});if(!r.ok)throw 0;return URL.createObjectURL(new Blob([await r.text()],{type:'text/javascript'}))};
+  const m=await import(await g('legacy/build/pdf.min.mjs','sha384-z/XbAtvhBXJoK+yvYimnFuTCF6/2wTCDSIFD09/HtIfwFtvDKOMdAe5Z3wOChkmW'));
+  m.GlobalWorkerOptions.workerSrc=await g('legacy/build/pdf.worker.min.mjs','sha384-vbNBYP03jHFPlgtK4qSXtazEmGfmpTWlSsfq9OiU20MroW/Q9TbaEXiM7PpeWg+6');
+  return pdfLib=m;
+}
+/* 各ページを「行 → 語（位置つき）」にする */
+async function pdfRows(buf){
+  const L=await loadPdf(),doc=await L.getDocument({data:buf,cMapUrl:PDFB+'cmaps/',cMapPacked:true,isEvalSupported:false,useWorkerFetch:false,disableFontFace:true}).promise,pages=[];
+  for(let i=1;i<=Math.min(doc.numPages,200);i++){
+    const pg=await doc.getPage(i),v=pg.getViewport({scale:1}),c=await pg.getTextContent();
+    const it=c.items.filter(t=>t.str&&t.str.trim()).map(t=>{const m=L.Util.transform(v.transform,t.transform);return{x:m[4],y:m[5],c:m[4]+t.width/2,s:norm(t.str)}}).sort((a,b)=>a.y-b.y);
+    const rows=[];for(const t of it){const r=rows[rows.length-1];if(r&&t.y-r.y<4)r.t.push(t);else rows.push({y:t.y,t:[t]})}
+    rows.forEach(r=>r.t.sort((a,b)=>a.x-b.x));pages.push(rows);
+  }
+  doc.destroy();return pages;
+}
+/* PDFを読む部品を、圏外でも使えるように端末へ残す */
+async function keepPdf(){
+  if(!navigator.onLine)return;const c=await caches.open('ten-pdf-v1');
+  for(const u of ['legacy/build/pdf.min.mjs','legacy/build/pdf.worker.min.mjs',...['90ms-RKSJ-H','90msp-RKSJ-H','90ms-RKSJ-V','UniJIS-UCS2-H','UniJIS-UCS2-HW-H','UniJIS-UTF16-H','Adobe-Japan1-UCS2','EUC-H','H'].map(n=>`cmaps/${n}.bcmap`)])
+    if(!await c.match(PDFB+u))await c.add(new Request(PDFB+u,{mode:'cors'}));
+}
+const isNum=s=>/^-?[\d,]*\.\d+$/.test(s.replace(/\s/g,'')),STA=/^(\d+)\s*\+\s*(\d+(?:\.\d+)?)$/,DMS=/^\d+-\d+-\d+/;
+const near=(ts,c,w=42)=>c==null?null:ts.filter(t=>isNum(t.s)&&Math.abs(t.c-c)<w).sort((a,b)=>Math.abs(a.c-c)-Math.abs(b.c-c))[0]||null;
+const isName=s=>!isNum(s)&&!STA.test(s)&&!DMS.test(s)&&!/[=]$/.test(s)&&/[A-Za-z0-9\u3040-\u9fff]/.test(s)&&!/^\d+$/.test(s);
+function head(rows,k){
+  const f=p=>rows[k].t.find(t=>p.test(t.s)),x=f(/^X(座標)?$/),y=f(/^Y(座標)?$/);if(!x||!y)return null;
+  const h={x:x.c,y:y.c,w:Math.max(25,Math.abs(y.c-x.c)*.5)},add=(n,t)=>{if(!(n in h))h[n]=t.c};
+  for(const r of rows)if(Math.abs(r.y-rows[k].y)<13)for(const t of r.t){
+    if(/^(IA|I|交角)$/.test(t.s))add('ia',t);if(/^距離$/.test(t.s))add('d',t);if(/^追加距離$/.test(t.s))add('cum',t);
+    if(/^A1$/.test(t.s))add('a1',t);if(/^A2$/.test(t.s))add('a2',t);if(/^(R1?|半径)$/.test(t.s))add('r',t);if(/^R2$/.test(t.s))add('r2',t);if(/^AE$/.test(t.s))add('ae',t)}
+  return h;
+}
+function readIPs(pages){
+  const ips=[];
+  for(const rows of pages){let hd=null,cur=null,hy=0;
+    for(let k=0;k<rows.length;k++){
+      const nh=head(rows,k);if(nh){hd='ia'in nh&&'r'in nh?nh:null;hy=rows[k].y;cur=null;continue}
+      if(!hd||rows[k].y-hy<13)continue;
+      const t=rows[k].t,X=near(t,hd.x,hd.w),Y=near(t,hd.y,hd.w),v=c=>{const q=near(t,c,28);return q?num(q.s):0};
+      const stacked=(a,b)=>a!=null&&b!=null&&Math.abs(a-b)<15;
+      if(X&&Y){
+        const nm=t.find(q=>q.x<X.x&&isName(q.s));
+        cur={n:nm?nm.s:'IP-'+ips.length,x:num(X.s),y:num(Y.s),a1:v(hd.a1),r:v(hd.r),a2:stacked(hd.a1,hd.a2)?0:v(hd.a2),r2:stacked(hd.r,hd.r2)?0:v(hd.r2),ae:v(hd.ae),d:null};
+        if(!ips.length||ips[ips.length-1].n!==cur.n||ips[ips.length-1].x!==cur.x)ips.push(cur);
+      }else if(cur){
+        const d=near(t,hd.d,35);if(d)cur.d=num(d.s);
+        if(stacked(hd.a1,hd.a2)&&v(hd.a2))cur.a2=v(hd.a2);if(stacked(hd.r,hd.r2)&&v(hd.r2))cur.r2=v(hd.r2);
+      }
+    }
+  }
+  return ips;
+}
+/* 計算書に印刷されている座標（照合用） */
+function readList(pages){
+  const out=[],seen=new Set();
+  for(const rows of pages){let hd=null;
+    for(let k=0;k<rows.length;k++){
+      const nh=head(rows,k);if(nh){hd=nh;continue}
+      const t=rows[k].t;let X=null,Y=null;
+      if(hd){X=near(t,hd.x,hd.w);Y=near(t,hd.y,hd.w)}
+      else for(let i=0;i+1<t.length;i++)if(isNum(t[i].s)&&isNum(t[i+1].s)&&Math.abs(num(t[i].s))+Math.abs(num(t[i+1].s))>1000){X=t[i];Y=t[i+1];break}
+      if(!X||!Y||X===Y)continue;
+      const nm=t.filter(q=>q.x<X.x&&isName(q.s)).pop(),st=t.map(q=>q.s.match(STA)).find(Boolean),cu=hd?near(t,hd.cum,30):null;
+      if(!nm)continue;
+      const o={n:nm.s,x:num(X.s),y:num(Y.s),k:st?+st[1]:null,d:st?+st[2]:null,cum:cu&&cu!==X?num(cu.s):null},key=[o.n,o.x,o.y,o.k,o.d].join('|');
+      const same=out.find(p=>p.key===key);
+      if(same){if(same.cum==null)same.cum=o.cum}else out.push({...o,key});
+    }
+  }
+  return out;
+}
+
+/* IP法の線形計算。A1・A2はクロソイドのパラメータ */
+function solve(ips){
+  const R=Math.PI/180,err=[],els=[],n=ips.length;let s=0;
+  const pol=(p,az,d)=>({x:p.x+d*Math.cos(az),y:p.y+d*Math.sin(az)});
+  if(n<2)return{err:['IPを2点以上入れてください。'],els,len:0,keys:[]};
+  const az=[],D=[];for(let i=0;i<n-1;i++){const dx=ips[i+1].x-ips[i].x,dy=ips[i+1].y-ips[i].y;az.push(Math.atan2(dy,dx));D.push(Math.hypot(dx,dy));if(D[i]<1e-6)err.push(`${ips[i].n}と${ips[i+1].n}が同じ座標です。`)}
+  const clo=(A,r)=>{if(!A)return{L:0,t:0,m:0,dR:0};const L=A*A/r,t=L/2/r,e=at({x:0,y:0,az:0,k0:0,k1:1/r,L},L);return{L,t,m:e.x-r*Math.sin(t),dR:e.y-r*(1-Math.cos(t))}};
+  const cv=ips.map((p,i)=>{
+    if(!i||i===n-1||!(p.r>0)){if(i&&i<n-1&&(p.a1||p.a2))err.push(`${p.n}：半径Rがありません。`);return{T1:0,T2:0}}
+    let I=az[i]-az[i-1];I=Math.atan2(Math.sin(I),Math.cos(I));const g=Math.sign(I)||1,a=Math.abs(I),c1=clo(p.a1,p.r),c2=clo(p.a2,p.r);
+    if(a<1e-6||a>Math.PI-1e-4){err.push(`${p.n}：交角が計算できません。`);return{T1:0,T2:0}}
+    const th=a-c1.t-c2.t;if(th<-1e-9){err.push(`${p.n}：クロソイドが長すぎて円曲線が入りません。`);return{T1:0,T2:0}}
+    const h1=p.r+c1.dR,h2=p.r+c2.dR;
+    return{g,c1,c2,th,T1:c1.m+(h2-h1*Math.cos(a))/Math.sin(a),T2:c2.m+(h1-h2*Math.cos(a))/Math.sin(a)};
+  });
+  const keys=[{s:0,n:ips[0].n}];
+  const push=(p,az,L,k0,k1)=>{els.push({s,x:p.x,y:p.y,az,L,k0,k1});s+=L};
+  for(let i=0;i<n-1;i++){
+    const L=D[i]-cv[i].T2-cv[i+1].T1;if(L<-.002)err.push(`${ips[i].n}〜${ips[i+1].n}：曲線が重なります（${(-L).toFixed(3)}m不足）。`);
+    push(pol(ips[i],az[i],cv[i].T2),az[i],Math.max(0,L),0,0);
+    const c=cv[i+1],p=ips[i+1],id=(p.n.match(/\d+/)||[i+1])[0];
+    if(!c.g){keys.push({s,n:p.n});continue}
+    const k=c.g/p.r;let q=pol(p,az[i],-c.T1),a=az[i];
+    const seg=(L,k0,k1)=>{push(q,a,L,k0,k1);const e=at(els[els.length-1],L);q=e;a=e.az};
+    if(c.c1.L){keys.push({s,n:'KA'+id+'-1'});seg(c.c1.L,0,k);keys.push({s,n:'KE'+id+'-1'})}else keys.push({s,n:'BC'+id});
+    const CL=c.th*p.r;keys.push({s:s+CL/2,n:'SP'+id});seg(CL,k,k);
+    if(c.c2.L){keys.push({s,n:'KE'+id+'-2'});seg(c.c2.L,k,0);keys.push({s,n:'KA'+id+'-2'})}else keys.push({s,n:'EC'+id});
+    const f=pol(p,az[i+1],c.T2),gap=Math.hypot(f.x-q.x,f.y-q.y);if(gap>.001)err.push(`${p.n}：曲線が閉じません（${gap.toFixed(3)}m）。`);
+  }
+  return{err,els,len:s,keys};
+}
+/* 要素の始点から距離uの位置（曲率が直線的に変わる線をシンプソン則で積分） */
+function at(e,u){
+  const N=64,h=u/N,j=e.L?(e.k1-e.k0)/2/e.L:0,th=v=>e.az+e.k0*v+j*v*v;let x=0,y=0;
+  if(!e.k0&&!e.k1)return{x:e.x+u*Math.cos(e.az),y:e.y+u*Math.sin(e.az),az:e.az};
+  for(let i=0;i<=N;i++){const w=i===0||i===N?1:i%2?4:2,t=th(i*h);x+=w*Math.cos(t);y+=w*Math.sin(t)}
+  return{x:e.x+x*h/3,y:e.y+y*h/3,az:th(u)};
+}
+function pointAt(g,s){
+  if(s<-.003||s>g.len+.003)return null;s=Math.min(g.len,Math.max(0,s));
+  const e=g.els.find(e=>s<=e.s+e.L+1e-9)||g.els[g.els.length-1];return at(e,s-e.s);
+}
+const staName=(S,P)=>{let k=Math.floor(S/P+1e-7),d=S-k*P;if(Math.abs(d)<5e-4)return'NO.'+k;let t=d.toFixed(3).replace(/0{1,2}$/,'');return`NO.${k}+${t}`};
+
+function startAlign(ips,list,name){
+  let P=20,s0=0;
+  const q=list.find(r=>r.k>0&&r.cum!=null);
+  if(q){const f=list.find(r=>r.k!=null&&r.cum!=null&&r.k!==q.k);if(f){const v=((q.cum-q.d)-(f.cum-f.d))/(q.k-f.k);if(v>0)P=Math.round(v*1000)/1000}}
+  const st=list.find(r=>r.k!=null&&ips[0]&&Math.abs(r.x-ips[0].x)<.002&&Math.abs(r.y-ips[0].y)<.002),nm=ips[0]&&ips[0].n.match(/^NO\.?\s*(\d+)(?:\+(\d+(?:\.\d+)?))?$/i);
+  if(st)s0=st.k*P+st.d;else if(nm)s0=nm[1]*P+(+nm[2]||0);
+  al={ips,list,name,P,s0,pitch:P,extra:true,ok:false};
+  $('iCat').value='中心線（測点）';catChange();$('iLine').checked=true;$('iKind').value='xy';alignUI();alignCalc();
+}
+function alignUI(){
+  const ed=(o,k,w,t)=>{const i=h('input',{value:o[k]||o[k]===0?((k==='x'||k==='y')?o[k].toFixed(3):String(o[k])):'',style:`width:${w}px`,'aria-label':t,inputmode:k==='n'?'text':'decimal'});
+    i.onchange=()=>{o[k]=k==='n'?i.value.trim():num(i.value||(k==='x'||k==='y'?'':'0'));i.classList.toggle('bad',k!=='n'&&isNaN(o[k]));alignCalc()};return i};
+  const T=[['n','点名',92],['x','X（北）',112],['y','Y（東）',112],['r','半径R',82],['a1','A1',70],['a2','A2',70]];
+  const set=(k,t)=>{const l=h('label',{class:'f'},t),i=ed(al,k,0,t);i.style.width='';l.append(i);return l};
+  const ck=h('input',{type:'checkbox'});ck.checked=al.extra;ck.onchange=()=>{al.extra=ck.checked;alignCalc()};
+  $('align').replaceChildren(h('h3',{},'線形（IP）'),
+    h('div',{class:'scroll ips'},h('table',{},h('tr',{},...T.map(c=>h('th',{},c[1])),h('th',{},'')),
+      ...al.ips.map((p,i)=>h('tr',{},...T.map(c=>h('td',{},ed(p,c[0],c[2],`${i+1}行目 ${c[1]}`))),h('td',{},h('button',{class:'x','aria-label':`${i+1}行目を削除`,on(){al.ips.splice(i,1);alignUI();alignCalc()}},'×')))))),
+    h('button',{class:'btn',style:'width:100%;margin:8px 0 14px',on(){al.ips.push({n:'IP-'+al.ips.length,x:NaN,y:NaN,r:0,a1:0,a2:0});alignUI();alignCalc()}},'＋ 行を追加'),
+    h('div',{class:'grid4'},set('pitch','中間点の間隔（m）'),set('P','測点の間隔（m）'),set('s0','起点の追加距離（m）')),
+    ...(al.list.some(r=>r.k!=null)?[h('label',{class:'c'},ck,'計算書にあるプラス杭も入れる')]:[]),
+    h('div',{id:'alignMsg'}));
+}
+function alignCalc(){
+  const box=$('alignMsg'),bad=al.ips.some(p=>isNaN(p.x)||isNaN(p.y)||isNaN(p.r)||isNaN(p.a1)||isNaN(p.a2)),msg=(t,c)=>box.append(h('div',{class:'note '+(c||'')},t));
+  box.replaceChildren();al.block=true;al.pts=[];al.path=null;
+  const stop=()=>setParsed(null,al.name);
+  if(bad){msg('座標と半径を数字で入れてください。','warn');return stop()}
+  if(!(al.pitch>=.5)||!(al.P>=1)||!(al.s0>=0)){msg('間隔と起点の値を確認してください。','warn');return stop()}
+  const g=solve(al.ips);if(!g.err.length&&g.len/al.pitch>5000)g.err.push('点が多すぎます。間隔を広げてください。');
+  if(g.err.length){g.err.forEach(e=>msg(e,'warn'));return stop()}
+  /* 計算書に印刷された測点の座標と照合 */
+  const chk=al.list.filter(r=>r.k!=null),S=r=>r.k*al.P+r.d-al.s0,ng=[];let mx=0;
+  for(const r of chk){const p=pointAt(g,S(r)),d=p?Math.hypot(p.x-r.x,p.y-r.y):Infinity;if(d>.005)ng.push([r,d]);else mx=Math.max(mx,d)}
+  const dd=al.ips.slice(0,-1).filter((p,i)=>p.d!=null&&Math.abs(Math.hypot(al.ips[i+1].x-p.x,al.ips[i+1].y-p.y)-p.d)>.003);
+  msg(`延長 ${g.len.toFixed(3)} m、曲線 ${al.ips.slice(1,-1).filter(p=>p.r>0).length}か所`);
+  if(dd.length)msg(`IP間の距離が計算書と合いません：${dd.map(p=>p.n).join('、')} の次`,'warn');
+  if(!chk.length)msg('照合できる座標がありません。値を計算書と見比べてください。','warn');
+  else if(!ng.length)msg(`計算書の座標${chk.length}点とすべて一致しました（差は最大 ${(mx*1000).toFixed(1)} mm）。`,'good');
+  else msg(`計算書の座標${chk.length}点のうち${ng.length}点が合いません：${ng.slice(0,6).map(([r,d])=>`${r.n}（${isFinite(d)?d.toFixed(3)+'m':'範囲外'}）`).join('、')}${ng.length>6?' ほか':''}。IPの値、起点、ブレーキの有無を確認してください。`,'warn');
+  al.block=ng.length>0||dd.length>0;
+  if(al.block){const c=h('input',{type:'checkbox'});c.checked=al.ok;c.onchange=()=>{al.ok=c.checked;preview()};box.append(h('label',{class:'c'},c,'合わない点を確認したうえで取り込む'))}else al.ok=false;
+  /* 主要点 → 中間点 → プラス杭の順に、同じ位置を重ねずに集める */
+  const pts=[],put=(s,n)=>{if(pts.some(p=>Math.abs(p.s-s)<.002))return;const p=pointAt(g,s);if(p)pts.push({s,n,x:p.x,y:p.y})};
+  for(const k of g.keys){const r=chk.find(r=>Math.abs(S(r)-k.s)<.003&&!/^NO/i.test(r.n));put(k.s,r?r.n:k.n)}
+  for(let k=Math.ceil((al.s0-.002)/al.pitch);k*al.pitch<=al.s0+g.len+.002;k++)put(k*al.pitch-al.s0,staName(k*al.pitch,al.P));
+  if(al.extra)for(const r of chk)put(S(r),r.n);
+  pts.sort((a,b)=>a.s-b.s);
+  al.path=[];for(const e of g.els){const r=Math.max(Math.abs(e.k0),Math.abs(e.k1)),m=r?Math.max(2,Math.ceil(e.L/Math.max(.5,Math.sqrt(.16/r)))):1;for(let i=0;i<=m;i++){const p=at(e,e.L*i/m);al.path.push([p.x,p.y])}}
+  setParsed({sima:true,rows:pts.map(p=>[p.n,p.x.toFixed(3),p.y.toFixed(3)]),head:null,kind:'xy',n:3,name:0,x:1,y:2,z:-1},al.name);
+}
+function endAlign(){al=null;$('align').replaceChildren()}
+async function openPdf(f){
+  endAlign();setParsed(null,f.name);$('prev').replaceChildren(h('div',{class:'note'},'PDFを読み取っています…'));
+  let pages;
+  try{await loadPdf()}catch{$('prev').replaceChildren(h('div',{class:'note warn'},'PDFを読む部品を取得できません。電波のある所で一度アプリを開いてください。'));return}
+  try{pages=await pdfRows(await f.arrayBuffer())}catch{$('prev').replaceChildren(h('div',{class:'note warn'},'このPDFは開けません。パスワード付きでないか確認してください。'));return}
+  if($('file').files[0]!==f)return;
+  if(!pages.some(p=>p.length)){startAlign([{n:'NO.0',x:NaN,y:NaN,r:0,a1:0,a2:0},{n:'IP-1',x:NaN,y:NaN,r:0,a1:0,a2:0}],[],f.name);
+    $('align').prepend(h('div',{class:'note warn'},'文字データのないPDF（スキャン画像）です。IPの値を手で入れてください。'));return}
+  const ips=readIPs(pages),list=readList(pages),odd=ips.some(p=>p.r2>0||p.ae>0);
+  if(ips.length>1&&!odd)return startAlign(ips,list,f.name);
+  const pt=list.some(r=>r.k!=null)?list.filter(r=>r.k!=null):list.filter((r,i)=>list.findIndex(q=>q.n===r.n&&q.x===r.x&&q.y===r.y)===i);
+  if(!pt.length){$('prev').replaceChildren(h('div',{class:'note warn'},'IP表も座標も見つかりませんでした。「線形を手入力」を使ってください。'));return}
+  if(pt[0].k!=null)pt.sort((a,b)=>a.k-b.k||a.d-b.d);
+  $('iCat').value='中心線（測点）';catChange();
+  setParsed({sima:true,rows:pt.map(r=>[r.n,String(r.x),String(r.y)]),head:null,kind:'xy',n:3,name:0,x:1,y:2,z:-1},f.name);
+  $('align').replaceChildren(h('div',{class:'note warn'},(odd?'卵形などの複合曲線があるため、線形計算はできません。':'IP表を読み取れませんでした。')+'計算書に印刷された座標をそのまま取り込みます。'));
+}
+$('bHand').onclick=()=>{$('file').value='';$('paste').value='';$('pick').textContent='ファイルを選ぶ';startAlign([{n:'NO.0',x:NaN,y:NaN,r:0,a1:0,a2:0},{n:'IP-1',x:NaN,y:NaN,r:0,a1:0,a2:0}],[],'線形 手入力')};
 
 /* ===== 一覧・データ ===== */
 function rows(){
@@ -633,6 +842,7 @@ document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>b.closest('di
 
 /* ===== 開始 ===== */
 if(canStore)navigator.serviceWorker.register('sw.js').catch(()=>{});
+if(canStore)navigator.serviceWorker.ready.then(keepPdf).catch(()=>{});
 net();saveMaps();
 initMap();draw();fit(S.pts.map(p=>[p.lat,p.lon]));
 navigator.permissions?.query({name:'geolocation'}).then(r=>{if(r.state==='granted')startGps()}).catch(()=>{});
